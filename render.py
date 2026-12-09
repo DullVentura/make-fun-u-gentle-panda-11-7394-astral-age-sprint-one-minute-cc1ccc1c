@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""VELA — Astral Age (v2). Procedural 60s vertical video, all original.
+"""VELA — Astral Age (v3). Procedural 60s vertical video, all original.
 
 Eight poster shots x 7.5s at 1080x1920: an 80s New Age space-magic pilot.
 Every pixel (fractal nebulae, chrome geometry, glowing sigils, the hooded
@@ -7,9 +7,11 @@ traveller Vela and her orb-fox Pip) and every note (synth pads, bells,
 bass) is generated here from seeded math with Pillow + numpy + ffmpeg.
 No borrowed footage, art, music, logos or characters.
 
-v2 vs v1 (round 1: rank 91/2588): opening is a title close-up, every shot
-changes scale / pose / palette, captions are short and large, nebulae are
-multi-octave fractal clouds with aurora ribbons and a milky-way band.
+v3 vs v2: true scale variety (extreme mask close-up opening, tiny wide
+silhouette on the causeway, full wingspan, cropped finale), an airbrush
+finish (screen-blended bloom, bokeh orbs, god-rays), a striped retro sun
+and chrome horizon grid, a star-veil and rune column on the cloak, a
+bigger Pip, and the chrome title on its own dark band, never overlapped.
 """
 import math, os, random, subprocess, sys, wave
 import numpy as np
@@ -162,6 +164,60 @@ def sigil(img, cx, cy, r, rot=0.0, colour=GOLD):
     if rot: sp = sp.rotate(math.degrees(rot), resample=Image.BICUBIC, expand=False)
     img.alpha_composite(sp, (int(cx - sp.width / 2), int(cy - sp.height / 2))); return img
 
+def retro_sun(img, cx, cy, r, top=(255, 214, 130), mid=(255, 120, 180), bot=(150, 60, 220)):
+    """Striped 80s airbrush sun: gradient disc, widening gaps toward base."""
+    lay = Image.new("RGBA", (2 * r, 2 * r), (0, 0, 0, 0))
+    g = grad(2 * r, 2 * r, [(0, top), (0.52, mid), (1, bot)]).convert("RGBA")
+    mask = Image.new("L", (2 * r, 2 * r), 0); md = ImageDraw.Draw(mask)
+    md.ellipse([0, 0, 2 * r, 2 * r], fill=255)
+    y = int(r * 1.08); gap = 3
+    while y < 2 * r:
+        md.rectangle([0, y, 2 * r, y + gap], fill=0); y += gap + int(r * 0.13); gap += 3
+    g.putalpha(mask); lay.alpha_composite(g)
+    img.alpha_composite(lay.filter(ImageFilter.GaussianBlur(2)), (int(cx - r), int(cy - r)))
+    glow_dot(img, cx, cy, int(r * 0.95), (255, 160, 190), alpha=90); return img
+
+def chrome_grid(img, horizon, colour=(120, 235, 255)):
+    """Perspective floor grid running to the horizon — pure 1984."""
+    lay = Image.new("RGBA", img.size, (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
+    vx, vy = img.width // 2, horizon
+    for k in range(-9, 10):
+        d.line([vx + k * 26, vy, vx + k * 340, img.height], fill=colour + (165,), width=4)
+    y, step = horizon + 14, 12
+    while y < img.height:
+        d.line([0, y, img.width, y], fill=colour + (150,), width=4); y += step; step = int(step * 1.42)
+    img.alpha_composite(lay.filter(ImageFilter.GaussianBlur(1.6))); return img
+
+def god_rays(img, cx, cy, colour=(255, 220, 160), n=12, length=1500):
+    lay = Image.new("RGBA", img.size, (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
+    for k in range(n):
+        a = k * 6.2832 / n + 0.24
+        d.polygon([(cx, cy), (cx + length * math.cos(a - 0.045), cy + length * math.sin(a - 0.045)),
+                   (cx + length * math.cos(a + 0.045), cy + length * math.sin(a + 0.045))],
+                  fill=colour + (34,))
+    img.alpha_composite(lay.filter(ImageFilter.GaussianBlur(16))); return img
+
+def bokeh(img, rng, n=26):
+    """Out-of-focus foreground orbs: instant airbrush depth."""
+    lay = Image.new("RGBA", img.size, (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
+    for _ in range(n):
+        x, y = rng.uniform(-40, img.width + 40), rng.uniform(0, img.height)
+        r = rng.uniform(16, 74)
+        col = rng.choice([(255, 190, 230), (150, 230, 255), (255, 224, 160), (190, 170, 255)])
+        d.ellipse([x - r, y - r, x + r, y + r], outline=col + (120,), width=5)
+        d.ellipse([x - r, y - r, x + r, y + r], fill=col + (26,))
+    img.alpha_composite(lay.filter(ImageFilter.GaussianBlur(7))); return img
+
+def airbrush(img):
+    """Screen-blended bloom: brights bleed like sprayed gouache."""
+    base = np.asarray(img.convert("RGB")).astype(np.float32)
+    blur = np.asarray(img.convert("RGB").filter(ImageFilter.GaussianBlur(26))).astype(np.float32)
+    bloom = np.clip(blur - 96, 0, 255) * 0.85
+    out = 255 - (255 - base) * (255 - bloom) / 255
+    sat = out.mean(axis=2, keepdims=True)
+    out = np.clip(sat + (out - sat) * 1.14, 0, 255)
+    return Image.fromarray(out.astype(np.uint8)).convert("RGBA")
+
 # ---------- the traveller: Vela ----------
 def _masked_gradient(size, poly, stops):
     mask = Image.new("L", size, 0); ImageDraw.Draw(mask).polygon(poly, fill=255)
@@ -187,9 +243,25 @@ def vela(scale=1.0, pose="stand", wing=0.0):
             for _ in range(60):
                 x = cx + side * rng.uniform(50, 410) * s * wing; y = rng.uniform(40, 520) * s
                 d.ellipse([x - 3 * s, y - 3 * s, x + 3 * s, y + 3 * s], fill=(205, 238, 255, 235))
+    # star-veil: translucent strands streaming from the hood, comet-bright tips
+    veil_rng = random.Random(23)
+    for k in range(9):
+        side = -1 if k < 5 else 1; f = (k % 5) / 4
+        x0 = cx + side * (86 + 44 * f) * s; y0 = (168 + 120 * f) * s
+        x1 = cx + side * (300 + 90 * veil_rng.random()) * s
+        y1 = (700 + 330 * veil_rng.random()) * s
+        pts = [(x0 + (x1 - x0) * q + math.sin(q * 5.2 + k) * 34 * s * q,
+                y0 + (y1 - y0) * q) for q in [i / 16 for i in range(17)]]
+        d.line(pts, fill=(150, 225, 255, 96) if k % 2 else (255, 170, 228, 88),
+               width=max(2, int(6 * s)))
+        for q in (0.35, 0.62, 0.86, 1.0):
+            px, py = pts[int(q * 16)]
+            glow_dot(img, px, py, 11 * s, (255, 232, 170)); d = ImageDraw.Draw(img)
+            d.ellipse([px - 5 * s, py - 5 * s, px + 5 * s, py + 5 * s], fill=(255, 250, 232, 255))
     # cloak: vertical gradient bell, magenta lining slit, gold double trim
-    cloak = [(cx - 98 * s, 310 * s), (cx + 98 * s, 310 * s), (cx + 238 * s, 1150 * s),
-             (cx + 130 * s, 1188 * s), (cx, 1148 * s), (cx - 140 * s, 1188 * s), (cx - 248 * s, 1150 * s)]
+    cloak = [(cx - 98 * s, 310 * s), (cx + 98 * s, 310 * s), (cx + 252 * s, 1128 * s),
+             (cx + 168 * s, 1216 * s), (cx + 44 * s, 1136 * s), (cx - 66 * s, 1224 * s),
+             (cx - 178 * s, 1144 * s), (cx - 262 * s, 1196 * s)]
     img.alpha_composite(_masked_gradient((w, h), cloak,
                         [(0, (126, 76, 205)), (0.45, (74, 42, 148)), (1, (30, 18, 72))]))
     d = ImageDraw.Draw(img)
@@ -197,8 +269,15 @@ def vela(scale=1.0, pose="stand", wing=0.0):
                (cx - 66 * s, 1160 * s)], fill=(168, 44, 116, 235))          # lining
     d.polygon([(cx - 98 * s, 310 * s), (cx - 18 * s, 310 * s), (cx - 72 * s, 1160 * s),
                (cx - 248 * s, 1150 * s)], fill=(150, 96, 226, 150))          # lit fold
-    d.line([cloak[0], cloak[6], cloak[5], cloak[4]], fill=GOLD + (255,), width=max(2, int(7 * s)))
+    d.line([cloak[0], cloak[7], cloak[6], cloak[5], cloak[4]], fill=GOLD + (255,), width=max(2, int(7 * s)))
     d.line([cloak[1], cloak[2], cloak[3], cloak[4]], fill=PINK + (220,), width=max(2, int(6 * s)))
+    # rune column down the lining: nine lit glyphs, the spell she carries
+    for k in range(9):
+        ry = (700 + k * 52) * s; rx = cx + 8 * s + math.sin(k * 1.4) * 12 * s
+        glow_dot(img, rx, ry, 17 * s, (150, 245, 255)); d = ImageDraw.Draw(img)
+        d.polygon([(rx, ry - 17 * s), (rx + 12 * s, ry), (rx, ry + 17 * s), (rx - 12 * s, ry)],
+                  outline=(225, 255, 255, 255), width=max(2, int(4 * s)))
+        d.ellipse([rx - 4 * s, ry - 4 * s, rx + 4 * s, ry + 4 * s], fill=(255, 255, 255, 255))
     d.line([(cx - 210 * s, 1088 * s), (cx, 1036 * s), (cx + 200 * s, 1088 * s)],
            fill=GOLD + (190,), width=max(2, int(4 * s)))                     # hem band
     rng = random.Random(11)  # star-map embroidery + constellation threads
@@ -222,8 +301,8 @@ def vela(scale=1.0, pose="stand", wing=0.0):
                           (cx + side * 168 * s, 492 * s), (cx + side * 74 * s, 452 * s)])
     d = ImageDraw.Draw(img)
     # hood with rim light
-    hood = [(cx, 30 * s), (cx + 162 * s, 146 * s), (cx + 138 * s, 376 * s),
-            (cx - 138 * s, 376 * s), (cx - 162 * s, 146 * s)]
+    hood = [(cx + 34 * s, 6 * s), (cx + 168 * s, 140 * s), (cx + 140 * s, 380 * s),
+            (cx - 140 * s, 380 * s), (cx - 168 * s, 140 * s)]  # tall swept point
     img.alpha_composite(_masked_gradient((w, h), hood,
                         [(0, (146, 92, 224)), (0.6, (88, 52, 168)), (1, (52, 32, 112))]))
     d = ImageDraw.Draw(img)
@@ -338,9 +417,11 @@ def plate(shot):
     milkyway(img, rng, angle=-0.62 + shot * 0.09)
     stars(img, rng, 760)
     d = ImageDraw.Draw(img)
-    if shot in (0, 7):   # ringed giant looming behind the title close-up
-        planet(img, BW // 2 + 60, 700, 470, (66, 28, 108), (200, 86, 162), (255, 208, 172))
+    if shot in (0, 7):   # ringed giant + striped retro sun behind the close-up
+        retro_sun(img, BW // 2 + 250, 760, 430)
+        planet(img, 250, 430, 190, (66, 28, 108), (200, 86, 162), (255, 208, 172))
         aurora(img, rng, [(120, 255, 210), (255, 150, 220)], ybase=180, amp=110)
+        god_rays(img, BW // 2 + 250, 760, n=14)
     if shot == 1:        # causeway of moons over a glittering nebula sea
         planet(img, 300, 460, 168, (38, 58, 122), (112, 164, 224), (234, 246, 255), ring=False)
         planet(img, 1020, 690, 104, (92, 42, 92), (224, 124, 174), (255, 224, 204), ring=False)
@@ -348,10 +429,13 @@ def plate(shot):
         for px, ph in [(150, 700), (1110, 840), (900, 500), (330, 460)]:
             chrome_poly(img, [(px - 260, 1980), (px, 1980 - ph), (px + 260, 1980)])
         d = ImageDraw.Draw(img); d.rectangle([0, 1960, BW, BH], fill=(24, 30, 88, 255))
+        chrome_grid(img, 1962)
+        d = ImageDraw.Draw(img)
         for _ in range(240):
             x, y = rng.uniform(0, BW), rng.uniform(1980, BH)
             d.line([x - rng.uniform(8, 30), y, x + rng.uniform(8, 30), y], fill=(175, 228, 255, 175), width=3)
     if shot == 2:        # the astral gate: chrome torus + crystal shards
+        god_rays(img, BW // 2, 900, colour=(255, 190, 230), n=16)
         glow_dot(img, BW // 2, 900, 330, (255, 190, 220), alpha=120); d = ImageDraw.Draw(img)
         for r, c, wd in [(540, (238, 246, 255), 34), (452, (150, 182, 232), 26), (366, GOLD, 22), (288, CYAN, 14)]:
             d.ellipse([BW // 2 - r, 900 - r, BW // 2 + r, 900 + r], outline=c + (255,), width=wd)
@@ -411,8 +495,9 @@ def plate(shot):
         chrome_poly(img, [(210, 2080), (1032, 2080), (850, 1740), (392, 1740)])
         d = ImageDraw.Draw(img); d.rectangle([0, 2080, BW, BH], fill=(36, 14, 58, 255))
         spires(d, rng, BH, (44, 20, 70), GOLD, n=6, hmax=380)
-    if shot == 6:        # ascent: dawn planet, chrome spires far below
-        planet(img, BW // 2, 540, 290, (82, 38, 112), (224, 114, 164), (255, 228, 184))
+    if shot == 6:        # ascent: striped dawn sun, chrome spires far below
+        retro_sun(img, BW // 2, 620, 380)
+        planet(img, 1020, 360, 130, (82, 38, 112), (224, 114, 164), (255, 228, 184))
         aurora(img, rng, [(255, 180, 220), (150, 230, 255)], ybase=1050, amp=130)
         d = ImageDraw.Draw(img)
         for px, ph in [(120, 980), (400, 660), (880, 820), (1160, 1100)]:
@@ -481,6 +566,20 @@ def caption(img, text, cy=1745, size=80):
     img.alpha_composite(pill)
     spaced_text(img, text, cy, size, spacing=10)
 
+def title_band(img, sub):
+    """Chrome VELA on its own dark gradient band — never behind the robe."""
+    band = grad(W, 470, [(0, (10, 4, 34)), (1, (4, 2, 20))]).convert("RGBA")
+    alpha = np.linspace(0, 238, 470).astype(np.uint8)
+    band.putalpha(Image.fromarray(np.repeat(alpha[:, None], W, axis=1)))
+    img.alpha_composite(band, (0, H - 470))
+    d = ImageDraw.Draw(img)
+    d.line([(70, H - 402), (W - 70, H - 402)], fill=GOLD + (220,), width=4)
+    for x in (70, W - 70):
+        d.polygon([(x, H - 420), (x + 16, H - 402), (x, H - 384), (x - 16, H - 402)],
+                  fill=(255, 240, 200, 255))
+    spaced_text(img, "VELA", H - 278, 228, spacing=40, chrome=True)
+    spaced_text(img, sub, H - 118, 58, colour=CYAN, spacing=22, font=SANS)
+
 CAPTIONS = [None, "CAUSEWAY OF MOONS", "THE ASTRAL GATE", "CRYSTAL REACHES",
             "THE STAR-WHALE", "NINE SIGILS · ONE ECLIPSE", "WINGS OF STARS", None]
 
@@ -504,27 +603,26 @@ def frame(t):
     for _ in range(46):
         x, y = rng.uniform(0, W), rng.uniform(0, H); r = rng.uniform(2, 5)
         d.ellipse([x - r, y - r, x + r, y + r], fill=(255, 242, 208, 195))
-    if shot == 0:        # opening grab: title close-up, sigil igniting
-        paste(img, VELA["cast"], 462, 972 + bob, 1.56)
-        sigil(img, 862, 408, 132 + 24 * math.sin(t * 2.4), t * 0.7)
-        paste(img, orb(1.05, t), 852, 1180 + math.sin(t * 2.2) * 20)
+    if shot == 0:        # opening grab: extreme mask close-up fills the frame
+        paste(img, VELA["cast"], 430, 690 + bob, 1.54)
+        sigil(img, 884, 330, 140 + 24 * math.sin(t * 2.4), t * 0.7)
+        paste(img, orb(1.35, t), 856, 1120 + math.sin(t * 2.2) * 20)
         if local > 0.10:
-            spaced_text(img, "VELA", 1608, 236, spacing=34, chrome=True)
-            spaced_text(img, "ASTRAL AGE", 1788, 72, colour=CYAN, spacing=30, font=SANS)
-    elif shot == 1:      # wide establishing: small traveller, huge moons
+            title_band(img, "ASTRAL AGE")
+    elif shot == 1:      # wide establishing: tiny traveller, enormous moons
         d = ImageDraw.Draw(img)
-        d.polygon([(300, H), (780, H), (600, 1300), (480, 1300)], fill=(128, 148, 226, 255))
-        d.line([(540, H), (540, 1300)], fill=GOLD + (255,), width=9)
+        d.polygon([(210, H), (870, H), (612, 1240), (468, 1240)], fill=(128, 148, 226, 255))
+        d.line([(540, H), (540, 1240)], fill=GOLD + (255,), width=9)
         for k in range(6):
-            y = 1360 + k * 96; ww = 26 + k * 26
+            y = 1310 + k * 100; ww = 30 + k * 34
             d.line([(540 - ww, y), (540 + ww, y)], fill=CYAN + (200,), width=6)
-        paste(img, VELA["stand"], 540, 1030 + bob, 0.94)
-        paste(img, orb(0.78, t), 812, 806 + math.sin(t * 2.6) * 24)
-    elif shot == 2:      # casting into the gate
-        paste(img, VELA["cast"], 356, 1266 + bob, 1.08)
-        sigil(img, 686, 664, 248, t * 0.5)
-        sigil(img, 686, 664, 154, -t * 0.75, colour=CYAN)
-        paste(img, orb(0.85, t), 866, 1446 + math.sin(t * 2.4) * 22)
+        paste(img, VELA["stand"], 540, 1010 + bob, 0.62)
+        paste(img, orb(0.95, t), 806, 830 + math.sin(t * 2.6) * 24)
+    elif shot == 2:      # casting into the gate, flipped for a new silhouette
+        paste(img, VELA["cast"], 700, 1240 + bob, 1.18, flip=True)
+        sigil(img, 420, 620, 262, t * 0.5)
+        sigil(img, 420, 620, 164, -t * 0.75, colour=CYAN)
+        paste(img, orb(1.0, t), 196, 1420 + math.sin(t * 2.4) * 22)
     elif shot == 3:      # riding a light ribbon between islands
         pts = [(x, 1340 + 118 * math.sin(x / 250 + t * 1.3)) for x in range(-40, W + 41, 22)]
         lay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -532,14 +630,14 @@ def frame(t):
         img.alpha_composite(lay.filter(ImageFilter.GaussianBlur(24)))
         ImageDraw.Draw(img).line(pts, fill=(255, 248, 224, 255), width=10)
         ry = 1340 + 118 * math.sin(520 / 250 + t * 1.3)
-        paste(img, VELA["stand"], 520, ry - 528 + bob, 0.92)
-        paste(img, orb(0.9, t), 848, ry - 706 + math.sin(t * 3) * 22)
-    elif shot == 4:      # offering the light to the whale
+        paste(img, VELA["reach"], 520, ry - 470 + bob, 0.82)
+        paste(img, orb(1.15, t), 848, ry - 680 + math.sin(t * 3) * 22)
+    elif shot == 4:      # offering the light to the whale, low in frame
         d = ImageDraw.Draw(img)
         d.line([(392, 1030), (300, 800)], fill=(255, 240, 200, 190), width=7)
-        paste(img, VELA["reach"], 716, 1396 + bob, 1.02)
-        sigil(img, 336, 1010, 138, t * 0.6)
-        paste(img, orb(0.8, t), 930, 1050 + math.sin(t * 2.5) * 22)
+        paste(img, VELA["reach"], 700, 1440 + bob, 0.94, flip=True)
+        sigil(img, 336, 1010, 150, t * 0.6)
+        paste(img, orb(1.05, t), 180, 1240 + math.sin(t * 2.5) * 22)
     elif shot == 5:      # eclipse ritual, nine sigils orbiting
         paste(img, VELA["cast"], W // 2, 1210 + bob, 1.16)
         for k in range(9):
@@ -547,19 +645,20 @@ def frame(t):
             sigil(img, W // 2 + 418 * math.cos(a), 1010 + 418 * math.sin(a), 66, -t,
                   colour=GOLD if k % 2 else CYAN)
         paste(img, orb(0.82, t), 178, 1480 + math.sin(t * 2.6) * 20)
-    elif shot == 6:      # transformation: constellation wings
-        paste(img, VELA_WING, W // 2, 1046 + bob - 70 * local, 1.24)
+    elif shot == 6:      # transformation: full wingspan against the retro sun
+        paste(img, VELA_WING, W // 2, 1030 + bob - 70 * local, 1.34)
         sigil(img, 862, 372, 124, t * 0.7)
-        paste(img, orb(0.95, t), 820, 1406 + math.sin(t * 2.8) * 24)
-    else:                # finale: the remembered traveller, wings lit, title returns
-        paste(img, VELA_WING, 512, 986 + bob, 1.42)
-        sigil(img, 872, 396, 118 + 20 * math.sin(t * 2.2), t * 0.7)
-        paste(img, orb(1.12, t), 196, 1408 + math.sin(t * 2.3) * 20)
+        paste(img, orb(1.1, t), 820, 1420 + math.sin(t * 2.8) * 24)
+    else:                # finale: cropped winged close-up, title band returns
+        paste(img, VELA_WING, 500, 720 + bob, 1.44)
+        sigil(img, 880, 330, 126 + 20 * math.sin(t * 2.2), t * 0.7)
+        paste(img, orb(1.3, t), 190, 1180 + math.sin(t * 2.3) * 20)
         if local > 0.10:
-            spaced_text(img, "VELA", 1622, 196, spacing=30, chrome=True)
-            spaced_text(img, "ONE MINUTE OF STAR MAGIC", 1786, 54, colour=CYAN, spacing=16, font=SANS)
+            title_band(img, "ONE MINUTE OF STAR MAGIC")
     if CAPTIONS[shot] and local > 0.12:
-        caption(img, CAPTIONS[shot], size=80 if len(CAPTIONS[shot]) < 20 else 66)
+        caption(img, CAPTIONS[shot], size=86 if len(CAPTIONS[shot]) < 20 else 70)
+    bokeh(img, random.Random(900 + shot), n=22)
+    img = airbrush(img)
     arr = np.asarray(img.convert("RGB")).astype(np.float32)
     arr += GRAIN[int(t * FPS) % len(GRAIN)][..., None]
     return Image.fromarray(np.clip(arr * VIGNETTE[..., None], 0, 255).astype(np.uint8))
